@@ -1,245 +1,204 @@
-# 🛡️ OmniSite 백엔드 개발자 협업 가이드라인 (README)
+# OmniSite
 
-본 문서는 스마트시티 SDSS 플랫폼 **OmniSite** 백엔드 개발에 참여하는 팀원(장천명, 배종현, 찬진, 동현, 규민, 혜성, 승헌)의 원활한 병렬 개발과 기술 표준 준수를 위한 로컬 개발 가이드라인이자 형상관리 지침서입니다.
+> **갈등시설을 어디에 놓을 것인가.** 그 질문에 지도 위의 좌표와, 그 좌표를 고른 이유를
+> 함께 내놓는 B2G 공간의사결정지원 시스템(SDSS)입니다.
+>
+> 이 저장소는 **백엔드(FastAPI)** 입니다. 화면은 [프런트엔드 저장소](https://github.com/popzap/KTAIVLE_BigProject_Front)에 있습니다.
 
 ---
 
-## 📅 1. 개발 환경 요구사항 및 기동 절차
+## 1. 무슨 문제를 푸는가
 
-### ➊ Python 가상환경 셋업
-본 프로젝트는 **Python 3.14+** 최신 환경의 휠(Wheel) 호환성을 위해 `psycopg` (psycopg3) 및 `shapely` 완화 설치를 지원합니다.
-```bash
-# 가상환경 활성화 (Mac OS / Linux)
-source ../.venv/bin/activate
+흡연부스, 재활용정거장, 쓰레기 소각장 같은 시설은 **필요하다는 데는 다들 동의하지만
+내 집 앞은 안 된다**는 시설입니다. 지자체 담당자는 두 가지를 동시에 해내야 합니다.
 
-# 의존성 설치
-pip install --upgrade pip setuptools
-pip install -r requirements.txt -c constraints.txt
+| 담당자가 실제로 겪는 일 | OmniSite 가 하는 일 |
+|---|---|
+| 조례·상위법이 정한 배제 조건을 일일이 대조해야 한다 | 조례 원문을 읽어 **배제 반경·조건을 초안으로 제시**하고, 사람이 확정한다 |
+| 후보지가 수백 곳인데 근거를 대며 줄여야 한다 | 격자 후보를 만들고 **MCLP(최대 커버리지 입지 문제)** 로 Top-N 을 뽑는다 |
+| 주민 반발을 미리 가늠할 방법이 없다 | 이해관계자 페르소나로 **공청회를 미리 돌려본다** |
+| 결과를 결재 문서로 만들어야 한다 | **PDF · HWPX** 로 내려받는다 |
+
+시연 도메인은 두 개입니다. **서울 용산구 흡연부스**(MVP)와 **성동구 재활용정거장**(2차).
+
+---
+
+## 2. 어떻게 푸는가 — 5단계 파이프라인 + 사람이 멈추는 지점 2곳
+
+```
+STEP0  프로파일링    업로드된 원본 데이터의 컬럼·타입·결측을 훑는다
+STEP1  감리(AI)      조례를 읽고 배제 조건·데이터 의도를 제안한다
+   ─── 게이트 A ───  사람이 배제반경 · 데이터의도 · 지역코드를 확정한다
+STEP2  정제          행정경계에 공간조인해 동 단위 지표를 만든다
+STEP3  후보 생성      격자 후보 + 지표 가중치
+   ─── 게이트 B ───  사람이 집계반경[R] 과 가중치[W] 를 −1 ~ +1 로 조정한다
+STEP4  입지 선정      MCLP 로 Top-N 좌표를 낸다
 ```
 
-> 🔴 **`-c constraints.txt` 를 빼지 마십시오.**
-> `requirements.txt` 가 "무엇을 설치할지"라면 `constraints.txt` 는 **"무엇을 바꾸면
-> 안 되는지"** 입니다. 값이 달라지는 패키지(pandas·pyarrow·geopandas·shapely·openai
-> 등)를 핀으로 묶어 둡니다.
->
-> 이미 당한 적이 있습니다 — `pip install langchain-openai` 한 번이 `openai` 를
-> 2.44 → 2.53 으로 **말없이** 올렸습니다. 이런 전이 의존 이동은 회귀 대조
-> (`python app/tools/check_fixture.py 흡연` 57/57)로 **안 걸립니다.** 픽스처는 LLM 을
-> 부르지 않기 때문입니다. 패키지를 새로 설치할 때는 `--dry-run` 을 먼저 보고,
-> 설치 후에는 `pip freeze` **전체 diff** 를 보십시오(몇 개만 지켜보면 놓칩니다).
+**게이트는 "다시 돌려보세요"가 아닙니다.** 파이프라인이 그 자리에서 **멈춰서 사람을
+기다립니다**(HITL). AI 가 낸 값은 어디까지나 초안이고, 문서에 남는 최종값은 사람이
+누른 값입니다. 이게 이 시스템이 행정에 쓰일 수 있는 이유입니다.
 
-### ➋ 로컬 PostGIS + pgvector 컨테이너 기동
-Docker를 활용해 지리 정보 공간 데이터베이스(PostGIS) 및 RAG 벡터 DB(pgvector)가 통합 장착된 DB 인프라를 가동합니다.
+좌표계는 **계산은 EPSG:5186(미터 단위), 저장은 EPSG:4326**. 거리 계산을 위경도로 하면
+값이 틀리기 때문입니다.
+
+---
+
+## 3. 화면 흐름 — 처음 켜면 이렇게 씁니다
+
+| # | 화면 | 하는 일 | 필요한 것 |
+|---|---|---|---|
+| 1 | 데이터 입력 | 원본 데이터·조례를 올리거나, 프리셋(흡연/재활용)을 고른다 | — |
+| 2~3 | 감리 · 중요도 | AI 제안을 보고 **사람이 확정**(게이트 A·B) | `OPENAI_API_KEY` |
+| 4 | 위치 선정 | MCLP Top-N 을 지도에서 보고 고른다 | 경계 SHP |
+| 5 | 갈등 예측 | 다중 에이전트 공청회를 돌린다 | `OPENAI_API_KEY` |
+| 6 | 보고서 | PDF · HWPX 를 내려받는다 | — |
+
+### 화면 5 는 토론 엔진이 두 갈래입니다
+
+| | A · 대립 토론 (`/hearing`) | B · 다인 토론 (`/dynamic-hearing`) |
+|---|---|---|
+| 구성 | 찬성 · 반대 + 평가자(evaluator) | 이해관계자 페르소나 N 명 |
+| 코드 | `app/core/sim_ai/` | `app/core/stakeholder_mode/` |
+| 쓰임 | 쟁점을 날카롭게 좁힐 때 | 누가 무엇 때문에 반대하는지 펼쳐볼 때 |
+
+---
+
+## 4. 실행 모드 3종 — API 키가 없어도 끝까지 볼 수 있습니다
+
+| 모드 | 뜻 | LLM 호출 |
+|---|---|---|
+| `fixture` | 고정 기준선을 재생한다 (시연용, 대기 없음) | **0회** |
+| `hitl` | 프리셋 데이터 + 사람이 게이트에서 확정 | 호출함 |
+| `full` | 업로드한 데이터로 STEP0 부터 전부 | 호출함 |
+
+`fixture` 는 흡연 도메인 기준 **약 95초** 만에 화면 5 까지 갑니다. LLM 을 한 번도
+부르지 않으므로 비용이 0 이고, 값이 매번 같습니다.
+
+LLM 을 실제로 부르는 무인 구간 합계(Σsec)는 흡연/용산 **316.53초**,
+재활용/성동 **114.33초** 로 측정돼 있습니다.
+
+---
+
+## 5. 백엔드 실행 — 2줄
+
+> 준비물: **Docker Desktop 실행 중**. 백엔드는 전부 도커 안에 있어 **로컬 파이썬이
+> 필요 없습니다.**
+
+### ① 데이터셋 배치
+
 ```bash
-# Docker Compose 백그라운드 실행
+cd BigProject_Back
+tar -xf "AI 4조 데이터셋.zip"      # 또는 탐색기에서 "여기에 압축 풀기"
+```
+
+ZIP 최상위가 `datasets/` 라 폴더를 따로 만들 필요가 없습니다.
+
+> 🔴 **제출본의 행정경계는 서울·경기만 들어 있습니다.** 통계청 원본이 전국이라 3종이
+> 304.7MB 라, 시도코드 `11`(서울)·`31`(경기)로 **행만** 잘랐습니다. 좌표계와 컬럼은
+> 원본 그대로입니다. 시연 대상인 용산구·성동구는 그대로 들어 있습니다.
+> 서울·경기 밖을 돌리면 **터지지 않고 지표만 전부 0** 이 되니, 6절 ②③ 을 꼭 돌리세요.
+
+### ② 환경변수
+
+```bash
+cp .env.example .env        # Windows: copy .env.example .env
+```
+
+**이 파일이 없으면 서버가 기동조차 못 합니다.** 반드시 채울 5개:
+
+| 키 | 값 |
+|---|---|
+| `POSTGRES_PASSWORD` | 임의의 긴 문자열 (`postgres` 같은 약한 값 금지) |
+| `REDIS_PASSWORD` | 임의의 긴 문자열 |
+| `DATABASE_URL` | `postgresql://postgres:<POSTGRES_PASSWORD>@127.0.0.1:5432/omnisite` |
+| `REDIS_URL` | `redis://:<REDIS_PASSWORD>@127.0.0.1:6379/0` |
+| `SECRET_KEY` | 임의의 64자 hex |
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"   # 값 생성
+```
+
+선택 — `OPENAI_API_KEY`(감리 AI·공청회 토론. `fixture` 시연에는 불필요) ·
+`VWORLD_KEY`(지오코딩) · `KAKAO_REST_API_KEY`(로드뷰) · `LAW_GO_KR_OC`(상위법 검색).
+
+> 🔴 **`localhost` 대신 `127.0.0.1` 을 쓰세요.** `localhost` 는 IPv6 로 먼저 풀리는데
+> 도커가 IPv4 에만 바인딩해서 **요청 하나가 130초** 걸린 적이 있습니다.
+
+### ③ 기동
+
+```bash
 docker compose up -d --build
-
-# 스키마 전체 주입 (계획만 출력이 기본 — 무엇을 만들지 먼저 보고 --yes)
-python scripts/bootstrap_db.py
-python scripts/bootstrap_db.py --yes
+docker compose run --rm api python scripts/bootstrap_db.py --yes
 ```
 
-> 🔴 **`schema.sql` 하나로는 DB 가 완성되지 않습니다 (2026-08-11 정정).**
-> 그래서 `scripts/bootstrap_db.py` 가 아래 순서를 대신 칩니다 — **DDL 은 한 줄도
-> 새로 안 씁니다.** 기존 `.sql` 과 `create_missing_tables.py` 를 순서대로 부르기만
-> 합니다(정본을 늘리면 「같은 스키마가 두 곳」 함정이 다시 생깁니다).
-> 표를 남기는 이유는 **정본이 어느 파일인지**가 여기 말고는 적힌 데가 없어서입니다.
-> 그전까지 이 자리에는 "17개 물리 테이블 DDL 주입" 이라고 적혀 있었는데,
-> 그 17개 중 **11개는 실 DB 에도 없고 코드 참조도 0회**였고 **5개는 정본이 ORM**,
-> **1개는 정본이 `schema_cadastral.sql`** 이었습니다. 낡은 선언들은
-> `CREATE TABLE IF NOT EXISTS` 라서 **빈 DB 에 먼저 돌리면 틀린 스키마가 만들어지고**
-> 뒤이은 `create_all(checkfirst=True)` 이 「이미 있다」며 건너뜁니다 —
-> 이름이 같아 `SELECT` 를 짤 때까지 안 보입니다. 그래서 17개를 들어냈습니다
-> (경위는 `schema.sql` 머리말).
->
-> 빈 DB 를 채우는 순서는 다음과 같습니다. **파일마다 정본이 다릅니다.**
->
-> | 순서 | 무엇 | 대상 |
-> |---|---|---|
-> | 1 | `schema.sql` | 확장팩 · `districts` · `dong_boundaries` |
-> | 2 | `schema_region_boundaries.sql` + `python scripts/load_region_boundaries.py --commit` | 1계층 경계 3종 + `admin_crosswalk` |
-> | 3 | `schema_cadastral.sql` + `python scripts/load_cadastral.py --commit` | `cadastral_lands` (연속지적도) |
-> | 4 | `schema_cleaned_data.sql` → `schema_cleaned_data_add.sql` | `candidate_lands` · `national_properties` · `booth_candidates` |
-> | 5 | `schema_step4_topn.sql` | `booth_candidates` 컬럼 가산(멱등) |
-> | 6 | `python scripts/create_missing_tables.py --yes` | ORM 정본 9종(`users`·`audit_rules`·`run_records`·`hearing_result_a`…) |
-> | 7 | `schema_step5.sql` · `schema_step5_b.sql` | STEP5 정합분 — **6 뒤여야 합니다** |
->
-> 🔴 **5·6·7 의 순서는 2026-08-12 에 정정된 것입니다.** 그전 표는 step5 계열을
-> `create_missing_tables.py` **앞**에 두었는데, `schema_step5.sql` 은
-> `hearing_result_a`·`verified_precedents` 를 **ALTER** 하고 그 두 테이블은 어느
-> `.sql` 에도 `CREATE TABLE` 이 없습니다(정본이 ORM 입니다). 그래서 빈 DB 에서
-> 표대로 치면 `relation "hearing_result_a" does not exist` 로 죽습니다.
-> 표가 틀렸다기보다 **한 번도 빈 DB 에서 끝까지 쳐본 적이 없었다**는 뜻입니다
-> (지금은 일회용 DB 로 9칸 완주를 확인했습니다 — 21테이블).
->
-> ⚠ `schema_cleaned_data_add.sql` 에는 `DROP TABLE IF EXISTS national_properties
-> CASCADE;` 가 살아 있습니다. `bootstrap_db.py` 는 그 테이블이 **이미 있으면
-> 행 수와 딸려 나갈 대상을 먼저 출력하고 `--force` 없이는 그 단계를 건너뜁니다.**
->
-> 2·3 의 원본(SHP)은 `.gitignore` 대상이라 clone 에 안 들어옵니다.
-> 팀 seed(`omnisite_seed.sql.gz`)로 복원하면 표의 행 적재는 건너뛸 수 있지만,
-> 🔴 **`python scripts/bootstrap_db.py --yes` 는 그래도 한 번 치십시오.**
-> seed 를 뜬 시점 이후에 생긴 테이블(예: `run_records`)이 조용히 빠집니다 —
-> 그러면 파이프라인이 도는 도중에야 「테이블이 없다」가 나옵니다.
-*   **로컬 DB 접속 정보**: 포트 `5432` / 사용자 `postgres` / 비밀번호 `postgres` / DB명 `omnisite`
-    *   컨테이너명은 `omnisite-postgres-db` 입니다(Redis 는 `omnisite-redis-cache`).
-    *   🔴 **`DATABASE_URL`·`REDIS_URL`·`SECRET_KEY` 는 기본값이 없습니다**
-        (2026-08-07 침해 대응 · `app/config.py:36-44` `_require_env`).
-        로컬이라도 **`.env` 가 반드시 있어야 기동됩니다** — `.env.example` 을 복사해
-        위 접속 정보를 채우세요.
-        없으면 「DB 접속 실패」가 아니라 **import 시점 `RuntimeError`** 로 죽습니다.
-        docker 를 헤매지 마세요 — 그 예외 문구가 `.env.example` 을 복사하라고 정확히
-        말해줍니다.
-*   *주의*: pgvector 확장 제어 선언은 `CREATE EXTENSION vector;` 문법을 사용해야 합니다.
+* 1줄째: DB(PostgreSQL+PostGIS) · Redis · API. 첫 실행은 몇 분 걸립니다.
+  **빈 DB 면 `omnisite_seed.sql.gz` 가 자동 복원**됩니다.
+* 2줄째: 시드 이후 추가된 테이블을 만듭니다. **시드를 복원했어도 반드시 한 번 칩니다.**
 
-> 🔴 **`:65` 는 2026-08-12 에 정정된 것입니다** (프런트 세션 지적).
-> 그전까지 이 자리에는 「`app/config.py` 의 `DATABASE_URL` 기본값이 이 값과 같으므로
-> 로컬에서는 `.env` 없이도 붙습니다」라고 적혀 있었습니다. **그 기본값은
-> 2026-08-09 보안 조치로 일부러 없앤 것**입니다(`_require_env` 를 넣은 그 커밋).
-> **코드가 옳고 README 만 그때 같이 안 고쳐졌습니다.**
->
-> 증상이 헷갈리는 방향으로 납니다. 처음 받은 사람은 README 를 믿고 `.env` 없이
-> `uvicorn` 을 치는데, 나오는 건 「DB 접속 실패」가 아니라 **import 시점
-> `RuntimeError`** 입니다 → 「DB 를 안 띄웠나」로 읽고 docker 쪽을 헤맵니다.
-> `RuntimeError` 문구는 `.env.example` 을 복사하라고 정확히 말해주는데,
-> **그 앞의 README 문장이 반대로 안내하고 있었습니다.**
->
-> ⚠ **`:63` 의 접속 정보 자체는 지금도 맞습니다**(`docker-compose.yml` 과 일치).
-> 틀린 건 「그래서 `.env` 가 없어도 된다」는 **뒷문장 하나**였습니다 —
-> 앞줄까지 같이 고치면 멀쩡한 값이 사라집니다.
->
-> 이건 CLAUDE.md 함정표 「**안 고친 주석이 남의 요구사항이 된다**」와 같은 모양입니다.
-> 없앤 것을 있다고 말하는 문서는 **다음 사람의 계획이 됩니다.**
+열립니다 → **<http://127.0.0.1:8000/docs>**
 
-> 🔴 **위 접속 정보는 2026-08-05 에 정정된 것입니다.**
-> 그전까지 이 자리에는 컨테이너 `omnisite-db` / 사용자 `admin` / 비밀번호 `admin1234` /
-> "16대 테이블" 이라고 적혀 있었습니다. **네 값 모두 실제와 달랐습니다** —
-> `docker-compose.yml` 은 `omnisite-postgres-db` · `postgres`/`postgres` 이고
-> `Dockerfile.db` 어디에도 `admin` 계정을 만드는 구문이 없으며, `schema.sql` 의
-> `CREATE TABLE` 은 **17개**입니다. 그대로 치면 컨테이너명과 사용자 두 군데에서 실패합니다.
-> (⚠ 그 **17개**는 2026-08-11 에 **2개**가 됐습니다 — 위 표 참조. 여기 숫자는
-> 「16대」가 왜 틀렸는지를 적은 당시 기록이라 고치지 않고 둡니다.)
->
-> 코드가 아니라 **문서만 어긋나 있었습니다.** 이런 종류는 실행해 보기 전엔 안 걸리고,
-> 처음 받은 사람이 첫 명령에서 막힙니다.
-
-> ✅ **`schema.sql` ↔ ORM 불일치는 2026-08-11 에 해소됐습니다.**
-> 여기 있던 경고 — 「공통 14개 중 `hearing_result_a`·`verified_precedents` 가 갈린다,
-> 하필 `/api/v1/audit/*` 이 쓰는 테이블이다」 — 는 그대로 참이었습니다.
-> **어느 쪽을 정본으로 삼을지 정해서** 끝냈습니다: 그 계열은 **ORM 이 정본**이고,
-> `schema.sql` 에서 중복 선언을 들어냈습니다(위 표 6행). 겹치는 정의가 없으니
-> 갈릴 자리도 없습니다. 컬럼 정합은 2026-08-09 `schema_step5.sql` 로 맞췄고,
-> `/audit/*` 은 2026-08-11 에 `python app/tools/check_audit.py` **57/57** 로 실측했습니다.
-> 대조 근거는 `01_설계결정\백엔드팀_API현황_및_Redis_Postgres_전환.md` §5-2 · §10-1.
-
-### ➌ FastAPI 백엔드 개발 서버 실행
 ```bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+docker compose logs -f api     # 로그
+docker compose restart api     # API 만 재시작
+docker compose down            # 정지 (데이터는 볼륨에 남습니다)
 ```
-*   **Swagger API 문서**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-> 🔴 **`--reload` 를 붙이지 마십시오 (2026-08-05 정정).**
-> 파이프라인 실행 API(`/api/v1/pipeline/*`)가 생기면서 **서버가 자식 프로세스를 들고
-> 있게 됐습니다.** 서버가 죽으면 그 자식을 추적할 수 없으므로,
-> `pipeline_runner.py` 의 `_reap_orphans` 는 기동 시 **이전 서버가 남긴 run 을 전부
-> `failed` 로 닫습니다.** `--reload` 는 파일이 바뀔 때마다 프로세스를 갈아치우므로,
-> 코드를 한 줄 저장하는 순간 **본인과 남이 돌리던 run 이 같이 죽습니다.**
->
-> 대신 **코드를 고쳐도 재시작 전에는 반영되지 않습니다.** 재시작할 때는 같은 서버를
-> 보는 사람에게 말하고 하십시오. (이 문장은 파이프라인 API 신설 전에 쓰인 것이라
-> 그때는 틀린 말이 아니었습니다 — 낡은 것이지 잘못이 아닙니다.)
 
 ---
 
-## ⚙️ 2. 핵심 구현 아키텍처 및 공용 모듈 사용법
+## 6. 제대로 떴는지 확인 (3분)
 
-### ➊ 비동기 SQLAlchemy 2.0 세션 주입 (`get_db`)
-모든 API 엔드포인트에서 데이터베이스 커넥션을 맺을 때는 반드시 `app/db/session.py`에 선언된 비동기 제너레이터 `get_db`를 주입받아 사용해야 합니다.
-```python
-from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.db.session import get_db
+```bash
+# ① API 문서가 열리는가
+curl http://127.0.0.1:8000/docs
 
-@router.get("/example")
-async def read_data(db: AsyncSession = Depends(get_db)):
-    # db 객체는 asyncpg 비동기 드라이버 세션입니다.
-    # SQL 실행 시 await db.execute(...) 형태로 호출해야 합니다.
+# ② 참조 데이터가 다 있는가  → [] 가 나와야 정상
+docker compose exec api python -c "from app.config import missing_reference_files; print(missing_reference_files(required_only=True))"
+
+# ③ 회귀 기준선과 값이 같은가 → 57/57 이 나와야 정상
+docker compose exec api python app/tools/check_fixture.py 흡연
 ```
-*   `.env` 내의 DB 주소는 비동기 구동을 위해 `postgresql+asyncpg://` 프로토콜 형식을 유지합니다.
 
-### ➋ 4대 조례 RAG 관리 API 규격
-RAG에 필요한 법규 PDF와 파싱 텍스트 캐시의 라이프사이클을 보존하기 위해 구현된 규격입니다.
-*   **다중 조례 업로드**: `POST /api/v1/upload/regulation` (PDF 다중 파일 저장 및 캐시 자동 생성)
-*   **중복 업로드 방지 가드**: 동일 파일명이 이미 업로드된 경우 `400 Bad Request` 예외 반환.
-*   **조례 목록 리스팅**: `GET /api/v1/upload/regulations` (파일명 및 KB 크기 반환)
-*   **물리 삭제 Deletion Engine**: `DELETE /api/v1/upload/regulations/{filename}` (PDF 원본 및 `data/regulations/cache/[파일명].txt` 캐시 텍스트 동시 소거)
+②에서 `행정동 경계 SHP`·`시군구 경계 SHP` 가 나오면 **데이터 ZIP 을 안 푼 것**입니다.
+③은 LLM 을 부르지 않는 순수 대조(비용 0)라, 57/57 이면 파이프라인 전체가 정상입니다.
+
+대조기는 `app/tools/` 에 **26개** 있습니다. 값이 바뀌었는지를 눈이 아니라 스크립트로
+확인하기 위한 것입니다.
 
 ---
 
-## 🤝 3. 코드 작성 규칙 및 깃(Git) 협업 모델
+## 7. 자주 나는 오류
 
-### 🚨 코드 주석 작성 규칙 (MANDATORY)
-*   **원칙**: **모든 작성 코드 라인에 한글 설명 주석을 꼼꼼하게 달아주세요.**
-*   **사유**: 주니어 팀원들의 코드 리딩 편의와, 기획자-개발자 간의 지리 공간 연산 알고리즘(AHP 가중치, PostGIS 차집합 등) 이해도를 동기화하기 위한 필수 행동 지침입니다. 주석이 누락된 코드는 코드 리뷰 시 병합 반려(Request Changes) 대상입니다.
+| 증상 | 원인 | 처치 |
+|---|---|---|
+| `cannot connect to the Docker daemon` | Docker Desktop 미실행 | 도커 켜기 |
+| 기동 시 `RuntimeError: … .env.example 을 복사…` | `.env` 없음/키 누락 | 5절 ② |
+| `POSTGRES_PASSWORD 를 .env 에 설정할 것` | compose 가 비밀번호를 못 찾음 | 5절 ② |
+| `relation "…" does not exist` | 부트스트랩 안 함 | 5절 ③ 2줄째 |
+| 요청 하나가 **130초** | `.env` 에 `localhost` 를 씀 | `127.0.0.1` 로 |
+| 화면은 뜨는데 **지표가 전부 0** | 경계 `.shp` 3개 없음, 또는 서울·경기 밖 지역 | 5절 ① · 6절 ② |
+| 콘솔에 `UnicodeEncodeError` | Windows cp949 콘솔 | `set PYTHONIOENCODING=utf-8` |
 
-### 🌿 브랜치 전략 및 PR 정책
-*   `main` 브랜치는 항상 동작 가능한 알파 빌드 상태를 유지하며 보호됩니다.
-*   신규 기능 개발 시 반드시 깃허브 이슈(Issues)에 태스크를 매핑하고 아래 브랜치 규칙을 따릅니다:
-    ```bash
-    # 예시: 2주차 PostGIS ST_Difference 기능 개발 시
-    git checkout -b feature/26-postgis-difference
-    ```
-*   기능 개발 완료 후 main 브랜치로 Pull Request를 날리면, 로컬 import 및 컴파일 검증 통과 여부를 확인한 후 승인 병합합니다.
 ---
 
-## 🖨️ 4. WeasyPrint 로컬 환경 설치 안내
+## 8. 기술 스택
 
-PDF 보고서 발급 기능(`GET /api/v1/simulations/results/{parcel_id}/pdf`)은 **WeasyPrint** 라이브러리를 사용합니다.
-WeasyPrint는 Python 패키지 외에도 **OS 수준의 C 라이브러리(Pango, Cairo)**가 필요합니다.
+FastAPI · SQLAlchemy 2.0 (asyncpg) · PostgreSQL + PostGIS · Redis ·
+GeoPandas / Shapely · LangChain + LangGraph · pgvector · playwright(PDF)
 
-### macOS
-```bash
-brew install pango cairo
-```
+인프라는 Docker Compose · GitHub Actions → AWS EC2.
 
-### Ubuntu / Debian (Docker 포함)
-```bash
-apt-get install -y \
-    libpango-1.0-0 \
-    libpangoft2-1.0-0 \
-    libcairo2 \
-    libffi-dev \
-    libjpeg-dev \
-    libopenjp2-7
-```
+API 버전은 `1.0.0` 입니다(프런트엔드는 별도 버전을 씁니다 — 두 값은 의도적으로
+맞추지 않습니다).
 
-> **💡 폰트 번들링 안내**: 한글 깨짐 방지를 위해 NanumGothic TTF 폰트가 `app/static/fonts/NanumGothic-Regular.ttf`에 번들링되어 있습니다.
-> OS에 별도 한글 폰트를 설치하지 않아도 PDF가 정상 렌더링됩니다.
+---
 
+## 9. 같이 보기
 
-## 🗺️ 5. PostGIS / GeoAlchemy2 개발 주의사항
+| | |
+|---|---|
+| 프런트엔드 (Next.js) | <https://github.com/popzap/KTAIVLE_BigProject_Front> |
+| API 문서 (기동 후) | <http://127.0.0.1:8000/docs> |
 
-### ⚠️ Alembic 오토마이그레이션 도입 시 필수 설정
-
-`geoalchemy2` 기반의 공간 컬럼(`Geometry`, `MULTIPOLYGON` 등)을 포함한 ORM 모델이 존재합니다.
-향후 Alembic 오토마이그레이션(`alembic revision --autogenerate`)을 도입할 경우, `alembic/env.py` 파일 **최상단**에 아래 두 줄을 반드시 추가해야 합니다:
-
-```python
-import geoalchemy2  # PostGIS Geometry 컬럼 Alembic 인식을 위한 선행 임포트 (필수)
-import geoalchemy2.types  # 커스텀 공간 타입 서브클래스 완전 등록
-```
-
-> 이 두 줄이 없으면 `alembic revision --autogenerate` 실행 시 Geometry 컬럼을 인식하지 못하여 마이그레이션 스크립트가 비정상 생성됩니다.
-
-### 📅 통계 테이블 날짜 필드 포맷 컨벤션
-
-`stats.py` 내 통계 테이블의 날짜 필드는 **의도적으로 `String` 타입**으로 관리합니다:
-
-| 필드명 | 타입 | 포맷 예시 | 사유 |
-|:---|:---|:---|:---|
-| `analysis_ym` | `String(6)` | `"202412"` | 행정안전부·통계청 공공 API 원본 포맷 일치 |
-| `analysis_year` | `String(4)` | `"2024"` | 공공 데이터 CSV 원본 포맷 일치 |
-
-범위 조회가 필요할 경우 `BETWEEN '202404' AND '202406'` 형태로 처리합니다.
-향후 시계열 분석 기능 추가 시 `Date` 타입으로 마이그레이션을 검토합니다.
-
+> 백엔드 없이 프런트만 먼저 띄워도 됩니다. 흰 화면이 되지 않고, 값을 받아야 하는
+> 자리마다 **화면 안에 사유와 HTTP 코드**를 적습니다. 가짜 값으로 채우지 않습니다.
